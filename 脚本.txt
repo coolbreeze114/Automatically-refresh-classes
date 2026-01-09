@@ -1,0 +1,147 @@
+// ==UserScript==
+// @name         ls365 智能动态劫持版
+// @namespace    http://tampermonkey.net/
+// @version      3.6
+// @description  动态检测加载状态，增加自检日志与随机防风控时延
+// @match        *://huwai.ls365.net/University/course/play.aspx*
+// @match        *://huwai.ls365.net/University/course/play.html*
+// @match        *://*.ls365.net/*
+// @run-at       document-start
+// @grant        none
+// @all-frames   true
+// ==/UserScript==
+
+(function () {
+    'use strict';
+
+    const log = (msg, type = 'info') => {
+        const styles = {
+            info: 'color: #007bff',
+            success: 'color: #28a745; font-weight: bold',
+            warn: 'color: #ffc107',
+            error: 'color: #dc3545; font-weight: bold',
+            system: 'color: #6f42c1; border: 1px solid #6f42c1; padding: 1px 3px;'
+        };
+        console.log(`%c[${new Date().toLocaleTimeString()}] ${msg}`, styles[type] || '');
+    };
+
+    let isJumpingNext = false;
+    let checkCounter = 0;
+
+    // 1. 核心劫持逻辑：防止回弹
+    function hookVideoProperty(video) {
+        if (video._hooked) return;
+        video._hooked = true;
+
+        const descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+        const originalSetter = descriptor.set;
+        const originalGetter = descriptor.get;
+
+        Object.defineProperty(video, 'currentTime', {
+            set: function (val) {
+                if (this._forceJump || window._userSeeking || val > this.duration * 0.95) {
+                    originalSetter.call(this, val);
+                } else {
+                    log(`🛡️ 拦截回弹: ${val.toFixed(2)}s`, "warn");
+                }
+            },
+            get: function () {
+                return originalGetter.call(this);
+            },
+            configurable: true
+        });
+        log("系统：原型链劫持成功，监控中...", "system");
+    }
+
+    // 2. 动态自检函数：判断环境是否加载完毕
+    function isReady() {
+        const video = document.querySelector('video');
+        const aliPlayerDefined = typeof window.Aliplayer !== 'undefined';
+        const videoMetadataLoaded = video && video.readyState >= 2 && video.duration > 0;
+
+        checkCounter++;
+        if (checkCounter % 5 === 0) { // 每 5 次检查输出一次状态
+            log(`自检 - 视频元素: ${!!video}, 播放器插件: ${aliPlayerDefined}, 元数据: ${videoMetadataLoaded}`, "info");
+        }
+
+        return video && videoMetadataLoaded;
+    }
+
+    // 3. 执行跳转（带随机防风控时延）
+    function executeTask(video) {
+        if (video.dataset.done === "true" || video._executing) return;
+        video._executing = true;
+
+        // 动态时延：内容加载完后等待 2-4 秒再操作，模拟人类反应
+        const waitTime = Math.floor(Math.random() * 2000) + 2000;
+        log(`内容已就绪，将在 ${waitTime}ms 后执行跳转...`, "info");
+
+        setTimeout(() => {
+            video._forceJump = true;
+            // 随机跳转点：98.5% - 99.2% 之间，避免固定数值被后台记录
+            const randomPoint = 0.985 + Math.random() * 0.007;
+            const target = video.duration * randomPoint;
+
+            video.currentTime = target;
+            video.muted = true;
+
+            video.play().then(() => {
+                log(`跳转完成 -> ${target.toFixed(2)}s`, "success");
+                delete video._forceJump;
+                video.dataset.done = "true";
+                video._executing = false;
+            }).catch(() => {
+                log("播放受阻，请点击一次播放按钮", "warn");
+                delete video._forceJump;
+                video.dataset.done = "true";
+                video._executing = false;
+            });
+        }, waitTime);
+    }
+
+    // 4. 切换下一节
+    function goNext(video) {
+        if (isJumpingNext || video.dataset.done !== "true") return;
+
+        // 只有当进度接近尾部才触发
+        if (video.ended || video.currentTime >= video.duration * 0.98) {
+            const nextBtn = document.getElementById('learnNextSection') || document.querySelector('.next-btn');
+            if (nextBtn) {
+                isJumpingNext = true;
+                // 提交前随机等待 3-7 秒，模拟看完结尾
+                const commitDelay = Math.floor(Math.random() * 4000) + 3000;
+                log(`检测到播放即将结束，将在 ${commitDelay}ms 后尝试切换下一节...`, "info");
+
+                setTimeout(() => {
+                    if (typeof window.SubmitProgress === 'function') {
+                        window.SubmitProgress();
+                        log("已上报进度数据", "success");
+                    }
+                    video.dispatchEvent(new Event('ended'));
+                    nextBtn.click();
+                    log("点击下一节按钮", "success");
+                    setTimeout(() => { isJumpingNext = false; }, 5000);
+                }, commitDelay);
+            }
+        }
+    }
+
+    // 5. 主监控逻辑
+    const monitor = setInterval(() => {
+        if (isReady()) {
+            const video = document.querySelector('video');
+            hookVideoProperty(video);
+            executeTask(video);
+            goNext(video);
+        }
+    }, 1000);
+
+    // UI 清理：保持 UI 响应，防止按钮被遮挡
+    setInterval(() => {
+        const uiElements = document.querySelectorAll('.prism-controlbar-bg, .forbidden-mask, .prism-cover');
+        uiElements.forEach(el => {
+            if (el.style.display !== 'none') el.style.display = 'none';
+        });
+    }, 1000);
+
+})();
